@@ -101,5 +101,13 @@ secrets/
 # Local IDE / agent / project docs (do not commit)
 # ==============================================
 .cursor/
+.codex/
 Docs/
 docs/
+
+# codebase-memory-mcp generated index (local cache)
+.codebase-memory/
+
+# Local image previews and saved originals
+.icon_preview/
+*.bak.*
