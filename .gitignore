@@ -10,6 +10,8 @@
 build/
 coverage/
 **/doc/api/
+/devtools_options.yaml
+/packages/blue_thermal_printer/pubspec.lock
 
 # iOS build artifacts (blocked, optional for Android-only project)
 **/ios/Flutter/.last_build_id
@@ -21,10 +23,12 @@ coverage/
 /android/app/profile
 /android/app/release
 /android/.gradle
-/android/local.properties
+local.properties
 /android/key.properties
 /android/app/google-services.json
 /android/captures/
+*.apk
+*.aab
 
 # Gradle wrapper logs
 **/gradle-app.setting
@@ -102,8 +106,12 @@ secrets/
 # ==============================================
 .cursor/
 .codex/
+/.agents/
+/.aws/
 Docs/
 docs/
+# Widget Preview related
+.widget_preview/
 
 # codebase-memory-mcp generated index (local cache)
 .codebase-memory/
@@ -111,3 +119,4 @@ docs/
 # Local image previews and saved originals
 .icon_preview/
 *.bak.*
+/screenshots/

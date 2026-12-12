@@ -1,38 +1,22 @@
-group 'id.kakzaki.blue_thermal_printer'
-
-
-buildscript {
-    repositories {
-        google()
-        mavenCentral()
-    }
-
-    dependencies {
-        classpath 'com.android.tools.build:gradle:3.5.4'
-    }
+plugins {
+    id 'com.android.library'
 }
 
-rootProject.allprojects {
-    repositories {
-        google()
-        mavenCentral()
-    }
-}
-
-apply plugin: 'com.android.library'
+group = 'id.kakzaki.blue_thermal_printer'
 
 android {
-    compileSdkVersion 31
+    namespace = 'id.kakzaki.blue_thermal_printer'
+    compileSdk = 36
     compileOptions {
-        sourceCompatibility JavaVersion.VERSION_1_8
-        targetCompatibility JavaVersion.VERSION_1_8
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
     }
     defaultConfig {
-        minSdkVersion 18
-        testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
+        minSdk = 18
+        testInstrumentationRunner = 'androidx.test.runner.AndroidJUnitRunner'
     }
-    lintOptions {
-        disable 'InvalidPackage'
+    lint {
+        disable += 'InvalidPackage'
     }
 }
 dependencies {

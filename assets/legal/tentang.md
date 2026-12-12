@@ -49,14 +49,6 @@ Contoh sumber resi yang dapat digunakan:
 
 ---
 
-## Status Aplikasi
-
-{{brand}} saat ini berada dalam tahap **beta**.
-
-Fitur dan dukungan aplikasi dapat berubah atau bertambah pada versi berikutnya. Hasil pembacaan teks juga dapat berbeda tergantung pada kualitas dan format gambar resi.
-
----
-
 ## Kode Sumber
 
 Kode sumber {{brand}} tersedia secara terbuka di GitHub.

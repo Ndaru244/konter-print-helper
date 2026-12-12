@@ -1,50 +1,66 @@
 # Konter Print Helper
 
-Aplikasi Android (Flutter) untuk **konter pulsa / PPOB**: ubah bukti transfer atau token PLN dari e-wallet (DANA, GoPay, SeaBank, dll.) menjadi struk fisik di **printer thermal Bluetooth**, lewat share intent + OCR.
+Daru Cell adalah aplikasi Android untuk membantu konter pulsa dan PPOB mencetak ulang bukti transaksi. Bagikan gambar bukti transfer atau pembelian token PLN ke aplikasi, periksa hasil pembacaan teks, lalu cetak struk dengan printer thermal Bluetooth.
 
-## Isi aplikasi
+## Yang dibutuhkan
 
-- **Home** — menunggu resi yang dibagikan dari e-wallet
-- **Printer** — tab bawah: sambung Bluetooth, test print
-- **Pengaturan** — tentang, privasi, lisensi, versi
-- **Edit Struk** — OCR → form Transfer / PLN Token / Lain (bisa dikoreksi), termasuk **total bayar** (nominal + admin konter)
-- **Cetak** — template padat untuk kertas thermal; token PLN satu baris ukuran besar
+- Perangkat Android 7.0 (API 24) atau lebih baru.
+- Printer thermal dengan **Bluetooth Classic (SPP/RFCOMM)** yang mendukung **ESC/POS**.
+- Gambar bukti transaksi dari aplikasi pembayaran atau galeri.
 
-**Stack:** Flutter · Google ML Kit Text Recognition · `blue_thermal_printer` · Provider
+## Cara memakai Daru Cell
 
-## Tampilan
+1. Nyalakan printer dan pasangkan dari pengaturan Bluetooth Android.
+2. Buka tab **Printer** di Daru Cell. Di Android 12 ke atas, beri izin **Perangkat di sekitar** saat diminta. Jika model printer tidak muncul di **Printer terdeteksi**, buka **Perangkat lain**.
+3. Pilih printer, lalu tekan **Tes cetak**. Pastikan teks tercetak di kertas.
+4. Di aplikasi pembayaran atau galeri, pilih **Bagikan** pada gambar resi, lalu pilih **Daru Cell**.
+5. Periksa jenis transaksi, nominal, dan rincian struk. Isi **Total bayar** sesuai jumlah yang dibayar pelanggan, termasuk biaya admin konter bila ada. Lalu cetak struk.
 
-| Home | Edit Struk | Printer | Hasil cetak |
-|:---:|:---:|:---:|:---:|
-| ![Home](screenshots/home-v110.jpg) | ![Edit Struk](screenshots/edit-struk-v110.jpg) | ![Printer](screenshots/setting-v110.jpg) | ![Hasil](screenshots/hasil-v110.jpg) |
+Untuk dua printer yang namanya sama, cocokkan alamat Bluetooth di daftar dan ketuk ikon pensil **Ubah nama** untuk memberi nama panggilan, misalnya *Kasir Depan* dan *Kasir Belakang*.
 
-## Cara menjalankan
+## Jalankan dari kode sumber
 
-Butuh Flutter SDK dan device Android (Bluetooth lebih baik di device fisik).
+Siapkan [Flutter SDK](https://docs.flutter.dev/install) 3.50 atau lebih baru, JDK 17 atau lebih baru, Android SDK Platform 36, dan NDK (Side by side) `28.2.13676358`. Pasang Android SDK Platform-Tools dan Command-line Tools dari SDK Manager. [Panduan setup Android untuk Flutter](https://docs.flutter.dev/platform-integration/android/setup)
 
-```bash
-git clone https://github.com/Ndaru244/konter-print-helper.git
-cd konter-print-helper
-flutter pub get
-flutter run
+1. Pastikan Flutter bisa menemukan SDK Android. Tinjau dan terima lisensi SDK jika diminta.
+
+   ```sh
+   flutter doctor
+   flutter doctor --android-licenses
+   ```
+
+2. Aktifkan **USB debugging** di ponsel, sambungkan lewat USB, dan setujui dialog debugging di ponsel.
+
+3. Clone repositori dan jalankan aplikasi.
+
+   ```sh
+   git clone https://github.com/Ndaru244/konter-print-helper.git
+   cd konter-print-helper
+   flutter pub get
+   flutter devices
+   flutter run -d ID_PERANGKAT
+   ```
+
+   Ganti `ID_PERANGKAT` dengan ID Android yang muncul dari `flutter devices`. Flutter membuat konfigurasi SDK lokal saat build. Plugin printer sudah disertakan di repositori.
+
+### Buat APK untuk pengujian lokal
+
+```sh
+flutter build apk --debug --target-platform android-arm,android-arm64,android-x64
 ```
 
-Build APK:
+APK ada di `build/app/outputs/flutter-apk/app-debug.apk`. Salin ke ponsel dan buka file tersebut, atau jalankan `adb install -r build/app/outputs/flutter-apk/app-debug.apk` saat perangkat tersambung. Untuk menimpa instalasi yang ada, kedua APK harus memakai tanda tangan yang sama.
 
-```bash
-flutter build apk --release
-```
+### Jika printer belum bisa mencetak
 
-APK: `build/app/outputs/flutter-apk/app-release.apk` — atau unduh di [Releases](https://github.com/Ndaru244/konter-print-helper/releases).
+- **Printer tidak ada di daftar.** Pastikan printer sudah dipasangkan di pengaturan Android, lalu muat ulang perangkat di tab **Printer**. Cek juga **Perangkat lain**.
+- **Sambungan gagal atau habis waktu.** Dekatkan printer, pastikan printer menyala, dan putuskan koneksi dari ponsel lain sebelum mencoba lagi.
+- **Terhubung tetapi kertas tidak keluar.** Periksa kertas dan jalankan **Tes cetak**. Pastikan printer mendukung Bluetooth Classic dan ESC/POS.
 
-## Versi
+Laporan masalah dapat dikirim melalui [GitHub Issues](https://github.com/Ndaru244/konter-print-helper/issues). Sertakan model printer, versi Android, dan pesan yang tampil. Gunakan contoh struk tanpa data pribadi.
 
-Ubah nomor hanya di `pubspec.yaml` (`version: X.Y.Z+N`). Layar Tentang dan Pengaturan membaca angka itu lewat `package_info_plus`, jadi tidak perlu menulis versi di kode UI.
+## Kode sumber dan privasi
 
-## Privasi
+Aplikasi dibuat dengan Flutter dan menggunakan Google ML Kit untuk membaca gambar di perangkat. Koneksi printer ditangani oleh [plugin printer yang disertakan](packages/blue_thermal_printer). Gambar dan teks struk diproses di ponsel. Kebijakan privasi tersedia di menu **Pengaturan** aplikasi.
 
-Gambar resi dan teks struk diproses di perangkat. Nama toko dan printer yang dipilih tersimpan di HP. Aplikasi tidak mengirim isi struk ke server. Teks yang sama ada di aplikasi: Pengaturan → Kebijakan privasi (`assets/legal/privacy_policy.md`).
-
-## Lisensi
-
-MIT — lihat [LICENSE](LICENSE).
+Proyek ini menggunakan [lisensi MIT](LICENSE).

@@ -146,7 +146,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     final printerService = context.watch<PrinterService>();
     final connected = printerService.isConnected;
     final openPrinter = widget.onOpenPrinter;
-    final printerName = printerService.selectedPrinter?.name?.trim();
+    final printerName = printerService.printerName(
+      printerService.selectedPrinter,
+    );
     final shownName = (printerName == null || printerName.isEmpty)
         ? "Tidak diketahui"
         : printerName;

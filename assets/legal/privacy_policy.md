@@ -2,7 +2,7 @@
 
 {{brand}} membaca informasi pada bukti transaksi di perangkat Anda untuk membantu membuat dan mencetak struk melalui printer thermal. Seluruh proses dilakukan secara lokal di perangkat Anda. **Tidak ada data transaksi, gambar, atau hasil pembacaan yang dikirim ke server.**
 
-Terakhir diperbarui: 30 September 2026.
+Terakhir diperbarui: 12 Desember 2026.
 
 ## Pemrosesan Gambar dan Pembacaan Teks
 
@@ -23,7 +23,7 @@ Aplikasi tidak menggunakan informasi lokasi untuk proses pencetakan. Alamat pera
 Untuk menjalankan fungsinya, {{brand}} dapat menyimpan beberapa informasi secara lokal di perangkat Anda, seperti:
 
 * Nama toko.
-* Printer yang terakhir dipilih.
+* Printer yang terakhir dipilih dan nama panggilan printer yang Anda simpan.
 * Informasi lain yang diperlukan untuk menjalankan fungsi aplikasi.
 
 Aplikasi tidak memerlukan akun pengguna dan tidak menyediakan iklan.

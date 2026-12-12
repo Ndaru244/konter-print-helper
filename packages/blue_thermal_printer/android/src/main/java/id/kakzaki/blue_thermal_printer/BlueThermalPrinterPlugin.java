@@ -2,8 +2,8 @@ package id.kakzaki.blue_thermal_printer;
 
 import android.Manifest;
 import android.app.Activity;
-import android.app.Application;
 import android.bluetooth.BluetoothAdapter;
+import android.bluetooth.BluetoothClass;
 import android.bluetooth.BluetoothDevice;
 import android.bluetooth.BluetoothManager;
 import android.bluetooth.BluetoothSocket;
@@ -19,13 +19,16 @@ import androidx.core.content.ContextCompat;
 
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.net.Uri;
 import android.os.Build;
+import android.provider.Settings;
 import android.util.Log;
 import android.os.AsyncTask;
 import android.os.Handler;
 import android.os.Looper;
 
 import java.io.IOException;
+import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.PrintWriter;
@@ -58,10 +61,16 @@ public class BlueThermalPrinterPlugin implements FlutterPlugin, ActivityAware,Me
 
   private static final String TAG = "BThermalPrinterPlugin";
   private static final String NAMESPACE = "blue_thermal_printer";
-  private static final int REQUEST_COARSE_LOCATION_PERMISSIONS = 1451;
   private static final int REQUEST_BLUETOOTH_PERMISSIONS = 1452;
+  private static final long CONNECT_TIMEOUT_MS = 12000;
+  private static final long WRITE_TIMEOUT_MS = 10000;
+  // Bluetooth SIG Class of Device, bit 7 of the Imaging minor class.
+  private static final int IMAGING_PRINTER_BIT = 0x80;
   private static final UUID MY_UUID = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB");
-  private static ConnectedThread THREAD = null;
+  private final Handler mainHandler = new Handler(Looper.getMainLooper());
+  private final Object connectionLock = new Object();
+  private volatile ConnectedThread connection;
+  private ConnectAttempt connectAttempt;
   private BluetoothAdapter mBluetoothAdapter;
 
   private Result pendingResult;
@@ -69,14 +78,12 @@ public class BlueThermalPrinterPlugin implements FlutterPlugin, ActivityAware,Me
   private EventSink readSink;
   private EventSink statusSink;
 
-  private FlutterPluginBinding pluginBinding;
   private ActivityPluginBinding activityBinding;
-  private final Object initializationLock = new Object();
   private Context context;
   private MethodChannel channel;
 
   private EventChannel stateChannel;
-  private BluetoothManager mBluetoothManager;
+  private EventChannel readChannel;
 
   private Activity activity;
 
@@ -85,22 +92,34 @@ public class BlueThermalPrinterPlugin implements FlutterPlugin, ActivityAware,Me
 
   @Override
   public void onAttachedToEngine(@NonNull FlutterPluginBinding binding) {
-    pluginBinding = binding;
+    context = binding.getApplicationContext();
+    BinaryMessenger messenger = binding.getBinaryMessenger();
+    channel = new MethodChannel(messenger, NAMESPACE + "/methods");
+    channel.setMethodCallHandler(this);
+    stateChannel = new EventChannel(messenger, NAMESPACE + "/state");
+    stateChannel.setStreamHandler(stateStreamHandler);
+    readChannel = new EventChannel(messenger, NAMESPACE + "/read");
+    readChannel.setStreamHandler(readResultsHandler);
+    BluetoothManager manager = context.getSystemService(BluetoothManager.class);
+    mBluetoothAdapter = manager == null ? null : manager.getAdapter();
   }
 
   @Override
   public void onDetachedFromEngine(@NonNull FlutterPluginBinding binding) {
-    pluginBinding = null;
+    stateStreamHandler.onCancel(null);
+    readResultsHandler.onCancel(null);
+    channel.setMethodCallHandler(null);
+    stateChannel.setStreamHandler(null);
+    readChannel.setStreamHandler(null);
+    cancelConnect("connect_cancelled");
+    closeConnection(connection);
   }
 
   @Override
   public void onAttachedToActivity(@NonNull ActivityPluginBinding binding) {
     activityBinding = binding;
-    setup(
-            pluginBinding.getBinaryMessenger(),
-            (Application) pluginBinding.getApplicationContext(),
-            activityBinding.getActivity(),
-            activityBinding);
+    activity = binding.getActivity();
+    binding.addRequestPermissionsResultListener(this);
   }
 
   @Override
@@ -115,42 +134,13 @@ public class BlueThermalPrinterPlugin implements FlutterPlugin, ActivityAware,Me
 
   @Override
   public void onDetachedFromActivity() {
-    detach();
-  }
-
-  private void setup(
-          final BinaryMessenger messenger,
-          final Application application,
-          final Activity activity,
-          final ActivityPluginBinding activityBinding) {
-    synchronized (initializationLock) {
-      Log.i(TAG, "setup");
-      this.activity = activity;
-      this.context = application;
-      channel = new MethodChannel(messenger, NAMESPACE + "/methods");
-      channel.setMethodCallHandler(this);
-      stateChannel = new EventChannel(messenger, NAMESPACE + "/state");
-      stateChannel.setStreamHandler(stateStreamHandler);
-      EventChannel readChannel = new EventChannel(messenger, NAMESPACE + "/read");
-      readChannel.setStreamHandler(readResultsHandler);
-      mBluetoothManager = (BluetoothManager) application.getSystemService(Context.BLUETOOTH_SERVICE);
-      mBluetoothAdapter = mBluetoothManager.getAdapter();
-      activityBinding.addRequestPermissionsResultListener(this);
-    }
-  }
-
-
-  private void detach() {
-    Log.i(TAG, "detach");
-    context = null;
     activityBinding.removeRequestPermissionsResultListener(this);
     activityBinding = null;
-    channel.setMethodCallHandler(null);
-    channel = null;
-    stateChannel.setStreamHandler(null);
-    stateChannel = null;
-    mBluetoothAdapter = null;
-    mBluetoothManager = null;
+    activity = null;
+    if (pendingResult != null) {
+      pendingResult.error("no_permissions", "Bluetooth permission request was interrupted", null);
+      pendingResult = null;
+    }
   }
 
   // MethodChannel.Result wrapper that responds on the platform thread.
@@ -183,7 +173,8 @@ public class BlueThermalPrinterPlugin implements FlutterPlugin, ActivityAware,Me
   public void onMethodCall(@NonNull MethodCall call, @NonNull Result rawResult) {
     Result result = new MethodResultWrapper(rawResult);
 
-    if (mBluetoothAdapter == null && !"isAvailable".equals(call.method)) {
+    if (mBluetoothAdapter == null && !"isAvailable".equals(call.method)
+        && !"openAppSettings".equals(call.method)) {
       result.error("bluetooth_unavailable", "the device does not have bluetooth", null);
       return;
     }
@@ -208,7 +199,8 @@ public class BlueThermalPrinterPlugin implements FlutterPlugin, ActivityAware,Me
         break;
 
       case "isConnected":
-        result.success(THREAD != null);
+        ConnectedThread current = connection;
+        result.success(current != null && current.isConnected());
         break;
 
       case "isDeviceConnected":
@@ -221,44 +213,34 @@ public class BlueThermalPrinterPlugin implements FlutterPlugin, ActivityAware,Me
         break;
 
       case "openSettings":
-        ContextCompat.startActivity(context, new Intent(android.provider.Settings.ACTION_BLUETOOTH_SETTINGS),
-                null);
-        result.success(true);
+        openSettings(result, new Intent(Settings.ACTION_BLUETOOTH_SETTINGS));
+        break;
+
+      case "openAppSettings":
+        openSettings(result, new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            Uri.fromParts("package", context.getPackageName(), null)));
         break;
 
       case "getBondedDevices":
         try {
-
-          if(Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-
-            if (ContextCompat.checkSelfPermission(activity,
-                    Manifest.permission.BLUETOOTH_SCAN) != PackageManager.PERMISSION_GRANTED ||
-                    ContextCompat.checkSelfPermission(activity,
-                            Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {
-
-              ActivityCompat.requestPermissions(activity,new String[]{
-                      Manifest.permission.BLUETOOTH_SCAN,
-                      Manifest.permission.BLUETOOTH_CONNECT,
-              }, REQUEST_BLUETOOTH_PERMISSIONS);
-
+          if (!hasConnectPermission()) {
+            if (arguments != null && Boolean.FALSE.equals(arguments.get("requestPermission"))) {
+              result.error("no_permissions", "Bluetooth permission is required", null);
+            } else if (pendingResult != null) {
+              result.error("permission_pending", "A Bluetooth permission request is already open", null);
+            } else if (activity == null) {
+              result.error("no_permissions", "Bluetooth permission requires an active screen", null);
+            } else {
               pendingResult = result;
-              break;
-            }
-          } else {
-            if (ContextCompat.checkSelfPermission(activity,
-                    Manifest.permission.ACCESS_COARSE_LOCATION) != PackageManager.PERMISSION_GRANTED||ContextCompat.checkSelfPermission(activity,
-                    Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
-
               ActivityCompat.requestPermissions(activity,
-                      new String[] { Manifest.permission.ACCESS_COARSE_LOCATION,Manifest.permission.ACCESS_FINE_LOCATION }, REQUEST_COARSE_LOCATION_PERMISSIONS);
-
-              pendingResult = result;
-              break;
+                      new String[] { Manifest.permission.BLUETOOTH_CONNECT }, REQUEST_BLUETOOTH_PERMISSIONS);
             }
+            break;
           }
           getBondedDevices(result);
 
         } catch (Exception ex) {
+          if (pendingResult == result) pendingResult = null;
           result.error("Error", ex.getMessage(), exceptionToString(ex));
         }
 
@@ -397,6 +379,15 @@ public class BlueThermalPrinterPlugin implements FlutterPlugin, ActivityAware,Me
     }
   }
 
+  private void openSettings(Result result, Intent intent) {
+    try {
+      context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+      result.success(true);
+    } catch (RuntimeException ex) {
+      result.error("settings_unavailable", ex.getMessage(), null);
+    }
+  }
+
   /**
    * @param requestCode  requestCode
    * @param permissions  permissions
@@ -406,64 +397,45 @@ public class BlueThermalPrinterPlugin implements FlutterPlugin, ActivityAware,Me
   @Override
   public boolean onRequestPermissionsResult(int requestCode, @NonNull String[] permissions, @NonNull int[] grantResults) {
 
-    if (requestCode == REQUEST_BLUETOOTH_PERMISSIONS) {
-      if (allGranted(grantResults)) {
-        getBondedDevices(pendingResult);
+    if (requestCode != REQUEST_BLUETOOTH_PERMISSIONS) return false;
+    Result result = pendingResult;
+    pendingResult = null;
+    if (result != null) {
+      if (hasConnectPermission()) {
+        try {
+          getBondedDevices(result);
+        } catch (Exception ex) {
+          result.error("bluetooth_unavailable", ex.getMessage(), null);
+        }
       } else {
-        pendingResult.error("no_permissions", "Bluetooth permission is required to use a paired printer", null);
-        pendingResult = null;
+        boolean canRequestAgain = activity != null && ActivityCompat.shouldShowRequestPermissionRationale(
+            activity, Manifest.permission.BLUETOOTH_CONNECT);
+        result.error(grantResults.length == 0 || canRequestAgain ? "no_permissions" : "permission_settings",
+            "Bluetooth permission is required to use a paired printer", null);
       }
-      return true;
-    }
-    if (requestCode == REQUEST_COARSE_LOCATION_PERMISSIONS) {
-      if (grantResults[0] == PackageManager.PERMISSION_GRANTED) {
-        getBondedDevices(pendingResult);
-      } else {
-        pendingResult.error("no_permissions", "this plugin requires location permissions for scanning", null);
-        pendingResult = null;
-      }
-      return true;
-    }
-    return false;
-  }
-
-  private void state(Result result) {
-    try {
-      switch (mBluetoothAdapter.getState()) {
-        case BluetoothAdapter.STATE_OFF:
-          result.success(BluetoothAdapter.STATE_OFF);
-          break;
-        case BluetoothAdapter.STATE_ON:
-          result.success(BluetoothAdapter.STATE_ON);
-          break;
-        case BluetoothAdapter.STATE_TURNING_OFF:
-          result.success(BluetoothAdapter.STATE_TURNING_OFF);
-          break;
-        case BluetoothAdapter.STATE_TURNING_ON:
-          result.success(BluetoothAdapter.STATE_TURNING_ON);
-          break;
-        default:
-          result.success(0);
-          break;
-      }
-    } catch (SecurityException e) {
-      result.error("invalid_argument", "Argument 'address' not found", null);
-    }
-  }
-
-  /**
-   * @param result result
-   */
-  private boolean allGranted(int[] grantResults) {
-    if (grantResults.length == 0) return false;
-    for (int result : grantResults) {
-      if (result != PackageManager.PERMISSION_GRANTED) return false;
     }
     return true;
   }
 
-  private void getBondedDevices(Result result) {
+  private void state(Result result) {
+    try {
+      result.success(mBluetoothAdapter.getState());
+    } catch (SecurityException e) {
+      result.success(-1);
+    }
+  }
 
+  private boolean hasConnectPermission() {
+    return Build.VERSION.SDK_INT < Build.VERSION_CODES.S
+        || ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT)
+            == PackageManager.PERMISSION_GRANTED;
+  }
+
+  private void getBondedDevices(Result result) {
+    if (!mBluetoothAdapter.isEnabled()) {
+      result.error("bluetooth_off", "Bluetooth is off", null);
+      return;
+    }
     List<Map<String, Object>> list = new ArrayList<>();
 
     for (BluetoothDevice device : mBluetoothAdapter.getBondedDevices()) {
@@ -471,6 +443,10 @@ public class BlueThermalPrinterPlugin implements FlutterPlugin, ActivityAware,Me
       ret.put("address", device.getAddress());
       ret.put("name", device.getName());
       ret.put("type", device.getType());
+      BluetoothClass deviceClass = device.getBluetoothClass();
+      ret.put("isPrinter", deviceClass != null
+          && deviceClass.getMajorDeviceClass() == BluetoothClass.Device.Major.IMAGING
+          && (deviceClass.getDeviceClass() & IMAGING_PRINTER_BIT) != 0);
       list.add(ret);
     }
 
@@ -484,26 +460,9 @@ public class BlueThermalPrinterPlugin implements FlutterPlugin, ActivityAware,Me
    */
   private void isDeviceConnected(Result result, String address) {
 
-    AsyncTask.execute(() -> {
-      try {
-        BluetoothDevice device = mBluetoothAdapter.getRemoteDevice(address);
-
-        if (device == null) {
-          result.error("connect_error", "device not found", null);
-          return;
-        }
-
-        if (THREAD != null && device.ACTION_ACL_CONNECTED.equals(new Intent(BluetoothDevice.ACTION_ACL_CONNECTED).getAction())) {
-          result.success(true);
-        }else{
-          result.success(false);
-        }
-
-      } catch (Exception ex) {
-        Log.e(TAG, ex.getMessage(), ex);
-        result.error("connect_error", ex.getMessage(), exceptionToString(ex));
-      }
-    });
+    ConnectedThread current = connection;
+    result.success(current != null && current.isConnected()
+        && current.address.equalsIgnoreCase(address));
   }
 
   private String exceptionToString(Exception ex) {
@@ -517,161 +476,215 @@ public class BlueThermalPrinterPlugin implements FlutterPlugin, ActivityAware,Me
    * @param result  result
    * @param address address
    */
+  private final class ConnectAttempt {
+    final Result result;
+    final Runnable timeout;
+    BluetoothSocket socket;
+
+    ConnectAttempt(Result result) {
+      this.result = result;
+      timeout = () -> failConnect(this, "connect_timeout", "Printer did not respond");
+    }
+  }
+
   private void connect(Result result, String address) {
-
-    if (THREAD != null) {
-      result.error("connect_error", "already connected", null);
+    if (!BluetoothAdapter.checkBluetoothAddress(address)) {
+      result.error("invalid_argument", "Invalid Bluetooth address", null);
       return;
     }
-    AsyncTask.execute(() -> {
-      try {
-        BluetoothDevice device = mBluetoothAdapter.getRemoteDevice(address);
-
-        if (device == null) {
-          result.error("connect_error", "device not found", null);
-          return;
-        }
-
-        BluetoothSocket socket = device.createRfcommSocketToServiceRecord(MY_UUID);
-
-        if (socket == null) {
-          result.error("connect_error", "socket connection not established", null);
-          return;
-        }
-
-        // Cancel bt discovery, even though we didn't start it
-        mBluetoothAdapter.cancelDiscovery();
-
-        try {
-          socket.connect();
-          THREAD = new ConnectedThread(socket);
-          THREAD.start();
-          result.success(true);
-        } catch (Exception ex) {
-          Log.e(TAG, ex.getMessage(), ex);
-          result.error("connect_error", ex.getMessage(), exceptionToString(ex));
-        }
-      } catch (Exception ex) {
-        Log.e(TAG, ex.getMessage(), ex);
-        result.error("connect_error", ex.getMessage(), exceptionToString(ex));
-      }
-    });
-  }
-
-  /**
-   * @param result result
-   */
-  private void disconnect(Result result) {
-
-    if (THREAD == null) {
-      result.error("disconnection_error", "not connected", null);
+    if (!hasConnectPermission()) {
+      result.error("no_permissions", "Bluetooth permission is required to connect", null);
       return;
     }
-    AsyncTask.execute(() -> {
-      try {
-        THREAD.cancel();
-        THREAD = null;
-        result.success(true);
-      } catch (Exception ex) {
-        Log.e(TAG, ex.getMessage(), ex);
-        result.error("disconnection_error", ex.getMessage(), exceptionToString(ex));
-      }
-    });
-  }
-
-  /**
-   * @param result  result
-   * @param message message
-   */
-  private void write(Result result, String message) {
-    if (THREAD == null) {
-      result.error("write_error", "not connected", null);
+    if (!mBluetoothAdapter.isEnabled()) {
+      result.error("bluetooth_off", "Bluetooth is off", null);
       return;
     }
 
-    try {
-      THREAD.write(message.getBytes());
+    ConnectedThread current = connection;
+    if (current != null && current.isConnected() && current.address.equalsIgnoreCase(address)) {
       result.success(true);
-    } catch (Exception ex) {
-      Log.e(TAG, ex.getMessage(), ex);
-      result.error("write_error", ex.getMessage(), exceptionToString(ex));
+      return;
     }
+
+    ConnectAttempt attempt = new ConnectAttempt(result);
+    synchronized (connectionLock) {
+      if (connectAttempt != null) {
+        result.error("connect_busy", "Another connection is in progress", null);
+        return;
+      }
+      connectAttempt = attempt;
+    }
+
+    mainHandler.postDelayed(attempt.timeout, CONNECT_TIMEOUT_MS);
+    closeConnection(current);
+    AsyncTask.execute(() -> connectOnWorker(attempt, address));
+  }
+
+  private void connectOnWorker(ConnectAttempt attempt, String address) {
+    try {
+      BluetoothDevice device = mBluetoothAdapter.getRemoteDevice(address);
+      if (device.getBondState() != BluetoothDevice.BOND_BONDED) {
+        failConnect(attempt, "not_paired", "Printer is no longer paired");
+        return;
+      }
+      if (device.getType() == BluetoothDevice.DEVICE_TYPE_LE) {
+        failConnect(attempt, "unsupported_device", "Printer requires Bluetooth Classic");
+        return;
+      }
+      if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S
+          || ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_SCAN)
+              == PackageManager.PERMISSION_GRANTED) {
+        mBluetoothAdapter.cancelDiscovery();
+      }
+
+      BluetoothSocket socket;
+      try {
+        socket = openSocket(attempt, device.createRfcommSocketToServiceRecord(MY_UUID));
+      } catch (IOException secureError) {
+        synchronized (connectionLock) {
+          if (connectAttempt != attempt) return;
+        }
+        // Some paired ESC/POS printers only accept insecure RFCOMM.
+        try {
+          socket = openSocket(attempt, device.createInsecureRfcommSocketToServiceRecord(MY_UUID));
+        } catch (IOException insecureError) {
+          insecureError.addSuppressed(secureError);
+          throw insecureError;
+        }
+      }
+
+      ConnectedThread current = new ConnectedThread(socket, address);
+      synchronized (connectionLock) {
+        if (connectAttempt != attempt) return;
+        connection = current;
+        connectAttempt = null;
+      }
+      mainHandler.removeCallbacks(attempt.timeout);
+      current.start();
+      publishConnectionState(true);
+      attempt.result.success(true);
+    } catch (SecurityException ex) {
+      failConnect(attempt, "no_permissions", ex.getMessage());
+    } catch (Exception ex) {
+      Log.d(TAG, "Could not connect to printer", ex);
+      failConnect(attempt, "connect_error", ex.getMessage());
+    }
+  }
+
+  private BluetoothSocket openSocket(ConnectAttempt attempt, BluetoothSocket socket) throws IOException {
+    synchronized (connectionLock) {
+      if (connectAttempt != attempt) {
+        closeSocket(socket);
+        throw new IOException("Printer connection was cancelled");
+      }
+      attempt.socket = socket;
+    }
+    try {
+      socket.connect();
+      return socket;
+    } catch (IOException | RuntimeException ex) {
+      closeSocket(socket);
+      throw ex;
+    }
+  }
+
+  private void failConnect(ConnectAttempt attempt, String code, String message) {
+    synchronized (connectionLock) {
+      if (connectAttempt != attempt) return;
+      connectAttempt = null;
+    }
+    mainHandler.removeCallbacks(attempt.timeout);
+    closeSocket(attempt.socket);
+    attempt.result.error(code, message, null);
+  }
+
+  private void cancelConnect(String code) {
+    ConnectAttempt attempt;
+    synchronized (connectionLock) {
+      attempt = connectAttempt;
+    }
+    if (attempt != null) failConnect(attempt, code, "Printer connection ended");
+  }
+
+  private void disconnect(Result result) {
+    cancelConnect("connect_cancelled");
+    closeConnection(connection);
+    result.success(true);
+  }
+
+  private void closeConnection(ConnectedThread current) {
+    if (current == null) return;
+    synchronized (connectionLock) {
+      if (connection != current) return;
+      connection = null;
+    }
+    closeSocket(current.socket);
+    publishConnectionState(false);
+  }
+
+  private void closeSocket(BluetoothSocket socket) {
+    if (socket == null) return;
+    try {
+      socket.close();
+    } catch (IOException ex) {
+      Log.d(TAG, "Could not close printer socket", ex);
+    }
+  }
+
+  private void publishConnectionState(boolean connected) {
+    mainHandler.post(() -> {
+      ConnectedThread current = connection;
+      if (statusSink != null && connected == (current != null && current.isConnected())) {
+        statusSink.success(connected ? 1 : 0);
+      }
+    });
+  }
+
+  private void write(Result result, String message) {
+    writeBytes(result, message.getBytes());
   }
 
   private void writeBytes(Result result, byte[] message) {
-    if (THREAD == null) {
-      result.error("write_error", "not connected", null);
+    ConnectedThread current = connection;
+    if (current == null) {
+      result.error("not_connected", "Printer is not connected", null);
       return;
     }
 
-    try {
-      THREAD.write(message);
-      result.success(true);
-    } catch (Exception ex) {
-      Log.e(TAG, ex.getMessage(), ex);
-      result.error("write_error", ex.getMessage(), exceptionToString(ex));
-    }
+    AsyncTask.execute(() -> {
+      Runnable timeout = () -> closeConnection(current);
+      mainHandler.postDelayed(timeout, WRITE_TIMEOUT_MS);
+      try {
+        current.write(message);
+        result.success(true);
+      } catch (IOException ex) {
+        Log.w(TAG, "Could not write to printer", ex);
+        result.error("write_error", ex.getMessage(), null);
+      } catch (SecurityException ex) {
+        closeConnection(current);
+        result.error("no_permissions", ex.getMessage(), null);
+      } finally {
+        mainHandler.removeCallbacks(timeout);
+      }
+    });
   }
 
   private void printCustom(Result result, String message, int size, int align, String charset) {
-    // Print config "mode"
-    byte[] cc = new byte[] { 0x1B, 0x21, 0x03 }; // 0- normal size text
-    // byte[] cc1 = new byte[]{0x1B,0x21,0x00}; // 0- normal size text
-    byte[] bb = new byte[] { 0x1B, 0x21, 0x08 }; // 1- only bold text
-    byte[] bb2 = new byte[] { 0x1B, 0x21, 0x20 }; // 2- bold with medium text
-    byte[] bb3 = new byte[] { 0x1B, 0x21, 0x10 }; // 3- bold with large text
-    byte[] bb4 = new byte[] { 0x1B, 0x21, 0x30 }; // 4- strong text
-    byte[] bb5 = new byte[] { 0x1B, 0x21, 0x50 }; // 5- extra strong text
-    if (THREAD == null) {
-      result.error("write_error", "not connected", null);
-      return;
-    }
-
+    int[] printModes = {0x03, 0x08, 0x20, 0x10, 0x30, 0x50};
     try {
-      switch (size) {
-        case 0:
-          THREAD.write(cc);
-          break;
-        case 1:
-          THREAD.write(bb);
-          break;
-        case 2:
-          THREAD.write(bb2);
-          break;
-        case 3:
-          THREAD.write(bb3);
-          break;
-        case 4:
-          THREAD.write(bb4);
-          break;
-        case 5:
-          THREAD.write(bb5);
+      ByteArrayOutputStream payload = new ByteArrayOutputStream();
+      if (size >= 0 && size < printModes.length) {
+        payload.write(new byte[] {0x1B, 0x21, (byte) printModes[size]});
       }
-
-      switch (align) {
-        case 0:
-          // left align
-          THREAD.write(PrinterCommands.ESC_ALIGN_LEFT);
-          break;
-        case 1:
-          // center align
-          THREAD.write(PrinterCommands.ESC_ALIGN_CENTER);
-          break;
-        case 2:
-          // right align
-          THREAD.write(PrinterCommands.ESC_ALIGN_RIGHT);
-          break;
+      if (align >= 0 && align <= 2) {
+        payload.write(new byte[] {0x1B, 'a', (byte) align});
       }
-      if(charset != null) {
-        THREAD.write(message.getBytes(charset));
-      } else {
-        THREAD.write(message.getBytes());
-      }
-      THREAD.write(PrinterCommands.FEED_LINE);
-      result.success(true);
-    } catch (Exception ex) {
-      Log.e(TAG, ex.getMessage(), ex);
-      result.error("write_error", ex.getMessage(), exceptionToString(ex));
+      payload.write(charset == null ? message.getBytes() : message.getBytes(charset));
+      payload.write(PrinterCommands.FEED_LINE);
+      writeBytes(result, payload.toByteArray());
+    } catch (IOException ex) {
+      result.error("write_error", ex.getMessage(), null);
     }
   }
 
@@ -682,37 +695,38 @@ public class BlueThermalPrinterPlugin implements FlutterPlugin, ActivityAware,Me
     byte[] bb2 = new byte[] { 0x1B, 0x21, 0x20 }; // 2- bold with medium text
     byte[] bb3 = new byte[] { 0x1B, 0x21, 0x10 }; // 3- bold with large text
     byte[] bb4 = new byte[] { 0x1B, 0x21, 0x30 }; // 4- strong text
-    if (THREAD == null) {
+    ConnectedThread current = connection;
+    if (current == null) {
       result.error("write_error", "not connected", null);
       return;
     }
     try {
       switch (size) {
         case 0:
-          THREAD.write(cc);
+          current.write(cc);
           break;
         case 1:
-          THREAD.write(bb);
+          current.write(bb);
           break;
         case 2:
-          THREAD.write(bb2);
+          current.write(bb2);
           break;
         case 3:
-          THREAD.write(bb3);
+          current.write(bb3);
           break;
         case 4:
-          THREAD.write(bb4);
+          current.write(bb4);
           break;
       }
-      THREAD.write(PrinterCommands.ESC_ALIGN_CENTER);
+      current.write(PrinterCommands.ESC_ALIGN_CENTER);
       String line = String.format("%-15s %15s %n", msg1, msg2);
       if(format != null) {
         line = String.format(format, msg1, msg2);
       }
       if(charset != null) {
-        THREAD.write(line.getBytes(charset));
+        current.write(line.getBytes(charset));
       } else {
-        THREAD.write(line.getBytes());
+        current.write(line.getBytes());
       }
       result.success(true);
     } catch (Exception ex) {
@@ -729,37 +743,38 @@ public class BlueThermalPrinterPlugin implements FlutterPlugin, ActivityAware,Me
     byte[] bb2 = new byte[] { 0x1B, 0x21, 0x20 }; // 2- bold with medium text
     byte[] bb3 = new byte[] { 0x1B, 0x21, 0x10 }; // 3- bold with large text
     byte[] bb4 = new byte[] { 0x1B, 0x21, 0x30 }; // 4- strong text
-    if (THREAD == null) {
+    ConnectedThread current = connection;
+    if (current == null) {
       result.error("write_error", "not connected", null);
       return;
     }
     try {
       switch (size) {
         case 0:
-          THREAD.write(cc);
+          current.write(cc);
           break;
         case 1:
-          THREAD.write(bb);
+          current.write(bb);
           break;
         case 2:
-          THREAD.write(bb2);
+          current.write(bb2);
           break;
         case 3:
-          THREAD.write(bb3);
+          current.write(bb3);
           break;
         case 4:
-          THREAD.write(bb4);
+          current.write(bb4);
           break;
       }
-      THREAD.write(PrinterCommands.ESC_ALIGN_CENTER);
+      current.write(PrinterCommands.ESC_ALIGN_CENTER);
       String line = String.format("%-10s %10s %10s %n", msg1, msg2  , msg3);
       if(format != null) {
         line = String.format(format, msg1, msg2, msg3);
       }
       if(charset != null) {
-        THREAD.write(line.getBytes(charset));
+        current.write(line.getBytes(charset));
       } else {
-        THREAD.write(line.getBytes());
+        current.write(line.getBytes());
       }
       result.success(true);
     } catch (Exception ex) {
@@ -776,37 +791,38 @@ public class BlueThermalPrinterPlugin implements FlutterPlugin, ActivityAware,Me
     byte[] bb2 = new byte[] { 0x1B, 0x21, 0x20 }; // 2- bold with medium text
     byte[] bb3 = new byte[] { 0x1B, 0x21, 0x10 }; // 3- bold with large text
     byte[] bb4 = new byte[] { 0x1B, 0x21, 0x30 }; // 4- strong text
-    if (THREAD == null) {
+    ConnectedThread current = connection;
+    if (current == null) {
       result.error("write_error", "not connected", null);
       return;
     }
     try {
       switch (size) {
         case 0:
-          THREAD.write(cc);
+          current.write(cc);
           break;
         case 1:
-          THREAD.write(bb);
+          current.write(bb);
           break;
         case 2:
-          THREAD.write(bb2);
+          current.write(bb2);
           break;
         case 3:
-          THREAD.write(bb3);
+          current.write(bb3);
           break;
         case 4:
-          THREAD.write(bb4);
+          current.write(bb4);
           break;
       }
-      THREAD.write(PrinterCommands.ESC_ALIGN_CENTER);
+      current.write(PrinterCommands.ESC_ALIGN_CENTER);
       String line = String.format("%-8s %7s %7s %7s %n", msg1, msg2,msg3,msg4);
       if(format != null) {
         line = String.format(format, msg1, msg2,msg3,msg4);
       }
       if(charset != null) {
-        THREAD.write(line.getBytes(charset));
+        current.write(line.getBytes(charset));
       } else {
-        THREAD.write(line.getBytes());
+        current.write(line.getBytes());
       }
       result.success(true);
     } catch (Exception ex) {
@@ -817,26 +833,17 @@ public class BlueThermalPrinterPlugin implements FlutterPlugin, ActivityAware,Me
   }
 
   private void printNewLine(Result result) {
-    if (THREAD == null) {
-      result.error("write_error", "not connected", null);
-      return;
-    }
-    try {
-      THREAD.write(PrinterCommands.FEED_LINE);
-      result.success(true);
-    } catch (Exception ex) {
-      Log.e(TAG, ex.getMessage(), ex);
-      result.error("write_error", ex.getMessage(), exceptionToString(ex));
-    }
+    writeBytes(result, PrinterCommands.FEED_LINE);
   }
 
   private void paperCut(Result result) {
-    if (THREAD == null) {
+    ConnectedThread current = connection;
+    if (current == null) {
       result.error("write_error", "not connected", null);
       return;
     }
     try {
-      THREAD.write(PrinterCommands.FEED_PAPER_AND_CUT);
+      current.write(PrinterCommands.FEED_PAPER_AND_CUT);
       result.success(true);
     } catch (Exception ex) {
       Log.e(TAG, ex.getMessage(), ex);
@@ -845,12 +852,13 @@ public class BlueThermalPrinterPlugin implements FlutterPlugin, ActivityAware,Me
   }
 
   private void drawerPin2(Result result) {
-    if (THREAD == null) {
+    ConnectedThread current = connection;
+    if (current == null) {
       result.error("write_error", "not connected", null);
       return;
     }
     try {
-      THREAD.write(PrinterCommands.ESC_DRAWER_PIN2);
+      current.write(PrinterCommands.ESC_DRAWER_PIN2);
       result.success(true);
     } catch (Exception ex) {
       Log.e(TAG, ex.getMessage(), ex);
@@ -859,12 +867,13 @@ public class BlueThermalPrinterPlugin implements FlutterPlugin, ActivityAware,Me
   }
 
   private void drawerPin5(Result result) {
-    if (THREAD == null) {
+    ConnectedThread current = connection;
+    if (current == null) {
       result.error("write_error", "not connected", null);
       return;
     }
     try {
-      THREAD.write(PrinterCommands.ESC_DRAWER_PIN5);
+      current.write(PrinterCommands.ESC_DRAWER_PIN5);
       result.success(true);
     } catch (Exception ex) {
       Log.e(TAG, ex.getMessage(), ex);
@@ -873,7 +882,8 @@ public class BlueThermalPrinterPlugin implements FlutterPlugin, ActivityAware,Me
   }
 
   private void printImage(Result result, String pathImage) {
-    if (THREAD == null) {
+    ConnectedThread current = connection;
+    if (current == null) {
       result.error("write_error", "not connected", null);
       return;
     }
@@ -881,8 +891,8 @@ public class BlueThermalPrinterPlugin implements FlutterPlugin, ActivityAware,Me
       Bitmap bmp = BitmapFactory.decodeFile(pathImage);
       if (bmp != null) {
         byte[] command = Utils.decodeBitmap(bmp);
-        THREAD.write(PrinterCommands.ESC_ALIGN_CENTER);
-        THREAD.write(command);
+        current.write(PrinterCommands.ESC_ALIGN_CENTER);
+        current.write(command);
       } else {
         Log.e("Print Photo error", "the file isn't exists");
       }
@@ -894,7 +904,8 @@ public class BlueThermalPrinterPlugin implements FlutterPlugin, ActivityAware,Me
   }
 
   private void printImageBytes(Result result, byte[] bytes) {
-    if (THREAD == null) {
+    ConnectedThread current = connection;
+    if (current == null) {
       result.error("write_error", "not connected", null);
       return;
     }
@@ -902,8 +913,8 @@ public class BlueThermalPrinterPlugin implements FlutterPlugin, ActivityAware,Me
       Bitmap bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.length);
       if (bmp != null) {
         byte[] command = Utils.decodeBitmap(bmp);
-        THREAD.write(PrinterCommands.ESC_ALIGN_CENTER);
-        THREAD.write(command);
+        current.write(PrinterCommands.ESC_ALIGN_CENTER);
+        current.write(command);
       } else {
         Log.e("Print Photo error", "the file isn't exists");
       }
@@ -916,7 +927,8 @@ public class BlueThermalPrinterPlugin implements FlutterPlugin, ActivityAware,Me
 
   private void printQRcode(Result result, String textToQR, int width, int height, int align) {
     MultiFormatWriter multiFormatWriter = new MultiFormatWriter();
-    if (THREAD == null) {
+    ConnectedThread current = connection;
+    if (current == null) {
       result.error("write_error", "not connected", null);
       return;
     }
@@ -924,15 +936,15 @@ public class BlueThermalPrinterPlugin implements FlutterPlugin, ActivityAware,Me
       switch (align) {
         case 0:
           // left align
-          THREAD.write(PrinterCommands.ESC_ALIGN_LEFT);
+          current.write(PrinterCommands.ESC_ALIGN_LEFT);
           break;
         case 1:
           // center align
-          THREAD.write(PrinterCommands.ESC_ALIGN_CENTER);
+          current.write(PrinterCommands.ESC_ALIGN_CENTER);
           break;
         case 2:
           // right align
-          THREAD.write(PrinterCommands.ESC_ALIGN_RIGHT);
+          current.write(PrinterCommands.ESC_ALIGN_RIGHT);
           break;
       }
       BitMatrix bitMatrix = multiFormatWriter.encode(textToQR, BarcodeFormat.QR_CODE, width, height);
@@ -940,7 +952,7 @@ public class BlueThermalPrinterPlugin implements FlutterPlugin, ActivityAware,Me
       Bitmap bmp = barcodeEncoder.createBitmap(bitMatrix);
       if (bmp != null) {
         byte[] command = Utils.decodeBitmap(bmp);
-        THREAD.write(command);
+        current.write(command);
       } else {
         Log.e("Print Photo error", "the file isn't exists");
       }
@@ -952,103 +964,86 @@ public class BlueThermalPrinterPlugin implements FlutterPlugin, ActivityAware,Me
   }
 
   private class ConnectedThread extends Thread {
-    private final BluetoothSocket mmSocket;
+    private final BluetoothSocket socket;
+    private final String address;
     private final InputStream inputStream;
     private final OutputStream outputStream;
 
-    ConnectedThread(BluetoothSocket socket) {
-      mmSocket = socket;
-      InputStream tmpIn = null;
-      OutputStream tmpOut = null;
-
-      try {
-        tmpIn = socket.getInputStream();
-        tmpOut = socket.getOutputStream();
-      } catch (IOException e) {
-        e.printStackTrace();
-      }
-      inputStream = tmpIn;
-      outputStream = tmpOut;
+    ConnectedThread(BluetoothSocket socket, String address) throws IOException {
+      this.socket = socket;
+      this.address = address;
+      inputStream = socket.getInputStream();
+      outputStream = socket.getOutputStream();
     }
 
+    boolean isConnected() {
+      return socket.isConnected();
+    }
+
+    @Override
     public void run() {
       byte[] buffer = new byte[1024];
-      int bytes;
-      while (true) {
-        try {
-          bytes = inputStream.read(buffer);
-          readSink.success(new String(buffer, 0, bytes));
-        } catch (NullPointerException e) {
-          break;
-        } catch (IOException e) {
-          break;
+      try {
+        int bytes;
+        while ((bytes = inputStream.read(buffer)) != -1) {
+          String message = new String(buffer, 0, bytes);
+          mainHandler.post(() -> {
+            if (connection == this && readSink != null) readSink.success(message);
+          });
         }
+      } catch (IOException ex) {
+        if (connection == this) Log.d(TAG, "Printer socket stopped receiving", ex);
+      } finally {
+        closeConnection(this);
       }
     }
 
-    public void write(byte[] bytes) {
+    synchronized void write(byte[] bytes) throws IOException {
+      if (connection != this) throw new IOException("Printer connection closed");
       try {
+        if (!isConnected()) throw new IOException("Printer connection closed");
         outputStream.write(bytes);
-      } catch (IOException e) {
-        e.printStackTrace();
-      }
-    }
-
-    public void cancel() {
-      try {
         outputStream.flush();
-        outputStream.close();
-
-        inputStream.close();
-
-        mmSocket.close();
-      } catch (IOException e) {
-        e.printStackTrace();
+      } catch (IOException ex) {
+        closeConnection(this);
+        throw ex;
       }
     }
   }
 
   private final StreamHandler stateStreamHandler = new StreamHandler() {
-
-    private final BroadcastReceiver mReceiver = new BroadcastReceiver() {
+    private boolean registered;
+    private final BroadcastReceiver receiver = new BroadcastReceiver() {
       @Override
       public void onReceive(Context context, Intent intent) {
-        final String action = intent.getAction();
-
-        Log.d(TAG, action);
-
-        if (BluetoothAdapter.ACTION_STATE_CHANGED.equals(action)) {
-          THREAD = null;
-          statusSink.success(intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, -1));
-        } else if (BluetoothDevice.ACTION_ACL_CONNECTED.equals(action)) {
-          statusSink.success(1);
-        } else if (BluetoothDevice.ACTION_ACL_DISCONNECT_REQUESTED.equals(action)) {
-          THREAD = null;
-          statusSink.success(2);
-        } else if (BluetoothDevice.ACTION_ACL_DISCONNECTED.equals(action)) {
-          THREAD = null;
-          statusSink.success(0);
+        int state = mBluetoothAdapter.getState();
+        if (state == BluetoothAdapter.STATE_OFF || state == BluetoothAdapter.STATE_TURNING_OFF) {
+          cancelConnect("bluetooth_off");
+          closeConnection(connection);
         }
+        if (statusSink != null) statusSink.success(state);
       }
     };
 
     @Override
-    public void onListen(Object o, EventSink eventSink) {
+    public void onListen(Object arguments, EventSink eventSink) {
       statusSink = eventSink;
-      context.registerReceiver(mReceiver, new IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED));
-
-      context.registerReceiver(mReceiver, new IntentFilter(BluetoothDevice.ACTION_ACL_CONNECTED));
-
-      context.registerReceiver(mReceiver, new IntentFilter(BluetoothDevice.ACTION_ACL_DISCONNECT_REQUESTED));
-
-      context.registerReceiver(mReceiver, new IntentFilter(BluetoothDevice.ACTION_ACL_DISCONNECTED));
-
+      if (!registered && mBluetoothAdapter != null) {
+        ContextCompat.registerReceiver(context, receiver,
+            new IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED), ContextCompat.RECEIVER_EXPORTED);
+        registered = true;
+      }
+      ConnectedThread current = connection;
+      eventSink.success(current != null && current.isConnected() ? 1 : 0);
     }
 
     @Override
-    public void onCancel(Object o) {
+    public void onCancel(Object arguments) {
       statusSink = null;
-      context.unregisterReceiver(mReceiver);
+      if (registered) {
+        context.unregisterReceiver(receiver);
+        registered = false;
+      }
     }
   };
 

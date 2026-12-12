@@ -18,17 +18,14 @@ class BlueThermalPrinter {
 
   static const String namespace = 'blue_thermal_printer';
 
-  static const MethodChannel _channel =
-      const MethodChannel('$namespace/methods');
+  static const MethodChannel _channel = MethodChannel('$namespace/methods');
 
-  static const EventChannel _readChannel =
-      const EventChannel('$namespace/read');
+  static const EventChannel _readChannel = EventChannel('$namespace/read');
 
-  static const EventChannel _stateChannel =
-      const EventChannel('$namespace/state');
+  static const EventChannel _stateChannel = EventChannel('$namespace/state');
 
   final StreamController<MethodCall> _methodStreamController =
-      new StreamController.broadcast();
+      StreamController.broadcast();
 
   //Stream<MethodCall> get _methodStream => _methodStreamController.stream;
 
@@ -38,7 +35,7 @@ class BlueThermalPrinter {
     });
   }
 
-  static BlueThermalPrinter _instance = new BlueThermalPrinter._();
+  static final BlueThermalPrinter _instance = BlueThermalPrinter._();
 
   static BlueThermalPrinter get instance => _instance;
 
@@ -64,9 +61,15 @@ class BlueThermalPrinter {
   Future<bool?> get openSettings async =>
       await _channel.invokeMethod('openSettings');
 
+  Future<void> openAppSettings() => _channel.invokeMethod('openAppSettings');
+
   ///getBondedDevices()
-  Future<List<BluetoothDevice>> getBondedDevices() async {
-    final List list = await (_channel.invokeMethod('getBondedDevices'));
+  Future<List<BluetoothDevice>> getBondedDevices({
+    bool requestPermission = true,
+  }) async {
+    final List list = await _channel.invokeMethod('getBondedDevices', {
+      'requestPermission': requestPermission,
+    });
     return list.map((map) => BluetoothDevice.fromMap(map)).toList();
   }
 
@@ -169,26 +172,40 @@ class BlueThermalPrinter {
 }
 
 class BluetoothDevice {
+  static const int _lowEnergyOnly = 2;
+
   final String? name;
   final String? address;
-  final int type = 0;
+  final int type;
+  final bool isPrinter;
   bool connected = false;
 
-  BluetoothDevice(this.name, this.address);
+  BluetoothDevice(
+    this.name,
+    this.address, {
+    this.type = 0,
+    this.isPrinter = false,
+  });
 
   BluetoothDevice.fromMap(Map map)
       : name = map['name'],
-        address = map['address'];
+        address = map['address'],
+        type = (map['type'] as int?) ?? 0,
+        isPrinter = map['isPrinter'] == true;
+
+  bool get isLowEnergyOnly => type == _lowEnergyOnly;
 
   Map<String, dynamic> toMap() => {
-        'name': this.name,
-        'address': this.address,
-        'type': this.type,
-        'connected': this.connected,
+        'name': name,
+        'address': address,
+        'type': type,
+        'isPrinter': isPrinter,
+        'connected': connected,
       };
 
+  @override
   operator ==(Object other) {
-    return other is BluetoothDevice && other.address == this.address;
+    return other is BluetoothDevice && other.address == address;
   }
 
   @override
