@@ -1,17 +1,14 @@
-# Konter Print Helper
+# Struk Konter
 
-Daru Cell adalah aplikasi Android untuk membantu konter pulsa dan PPOB mencetak ulang bukti transaksi. Bagikan gambar bukti transfer atau pembelian token PLN ke aplikasi, periksa hasil pembacaan teks, lalu cetak struk dengan printer thermal Bluetooth.
+Struk Konter adalah aplikasi Android untuk membantu konter pulsa dan PPOB mencetak ulang bukti transaksi. Bagikan gambar bukti transfer atau pembelian token PLN ke aplikasi, periksa hasil pembacaan teks, lalu cetak struk dengan printer thermal Bluetooth.
 
 ## Preview
 
-![Edit Struk, pengaturan printer, dan hasil cetak dengan data contoh](assets/preview/alur-cetak.png)
+| Beranda | Edit struk | Pengaturan printer | Hasil cetak |
+| --- | --- | --- | --- |
+| <img src="assets/preview/beranda.jpg" alt="Beranda" width="200"> | <img src="assets/preview/edit-struk.jpg" alt="Edit struk" width="200"> | <img src="assets/preview/pengaturan-printer.jpg" alt="Pengaturan printer" width="200"> | <img src="assets/preview/hasil-cetak.jpg" alt="Struk yang sudah dicetak" width="200"> |
 
-<details>
-<summary>Lihat tampilan Beranda</summary>
-
-<img src="assets/preview/beranda.jpg" alt="Beranda Daru Cell" width="240">
-
-</details>
+Galeri ini memakai tangkapan layar dari versi sebelumnya.
 
 ## Unduh APK
 
@@ -28,12 +25,12 @@ Pilih APK yang sesuai dengan ponsel Anda di [GitHub Releases](https://github.com
 - Printer thermal dengan **Bluetooth Classic (SPP/RFCOMM)** yang mendukung **ESC/POS**.
 - Gambar bukti transaksi dari aplikasi pembayaran atau galeri.
 
-## Cara memakai Daru Cell
+## Cara memakai Struk Konter
 
 1. Nyalakan printer dan pasangkan dari pengaturan Bluetooth Android.
-2. Buka tab **Printer** di Daru Cell. Di Android 12 ke atas, beri izin **Perangkat di sekitar** saat diminta. Jika model printer tidak muncul di **Printer terdeteksi**, buka **Perangkat lain**.
+2. Buka tab **Printer** di Struk Konter. Di Android 12 ke atas, beri izin **Perangkat di sekitar** saat diminta. Jika model printer tidak muncul di **Printer terdeteksi**, buka **Perangkat lain**.
 3. Pilih printer, lalu tekan **Tes cetak**. Pastikan teks tercetak di kertas.
-4. Di aplikasi pembayaran atau galeri, pilih **Bagikan** pada gambar resi, lalu pilih **Daru Cell**.
+4. Di aplikasi pembayaran atau galeri, pilih **Bagikan** pada gambar resi, lalu pilih **Struk Konter**.
 5. Periksa jenis transaksi, nominal, dan rincian struk. Isi **Total bayar** sesuai jumlah yang dibayar pelanggan, termasuk biaya admin konter bila ada. Lalu cetak struk.
 
 Untuk dua printer yang namanya sama, cocokkan alamat Bluetooth di daftar dan ketuk ikon pensil **Ubah nama** untuk memberi nama panggilan, misalnya *Kasir Depan* dan *Kasir Belakang*.
