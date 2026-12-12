@@ -2,7 +2,7 @@ name: cetak_struk
 description: "Aplikasi Android untuk membaca dan mencetak struk konter via Bluetooth."
 publish_to: 'none'
 
-version: 0.2.0+5
+version: 0.2.1+6
 
 environment:
   sdk: ^3.14.0
@@ -69,6 +69,7 @@ flutter_launcher_icons:
   adaptive_icon_foreground_inset: 0
 
 flutter:
+  default-flavor: legacy
   uses-material-design: true
   assets:
     - brand.txt

@@ -2,6 +2,26 @@
 
 Daru Cell adalah aplikasi Android untuk membantu konter pulsa dan PPOB mencetak ulang bukti transaksi. Bagikan gambar bukti transfer atau pembelian token PLN ke aplikasi, periksa hasil pembacaan teks, lalu cetak struk dengan printer thermal Bluetooth.
 
+## Preview
+
+![Edit Struk, pengaturan printer, dan hasil cetak dengan data contoh](assets/preview/alur-cetak.png)
+
+<details>
+<summary>Lihat tampilan Beranda</summary>
+
+<img src="assets/preview/beranda.jpg" alt="Beranda Daru Cell" width="240">
+
+</details>
+
+## Unduh APK
+
+Pilih APK yang sesuai dengan ponsel Anda di [GitHub Releases](https://github.com/Ndaru244/konter-print-helper/releases/latest).
+
+| Android | APK |
+|---|---|
+| Android 7–11 | Legacy |
+| Android 12 ke atas | Modern |
+
 ## Yang dibutuhkan
 
 - Perangkat Android 7.0 (API 24) atau lebih baru.
@@ -49,7 +69,7 @@ Siapkan [Flutter SDK](https://docs.flutter.dev/install) 3.50 atau lebih baru, JD
 flutter build apk --debug --target-platform android-arm,android-arm64,android-x64
 ```
 
-APK ada di `build/app/outputs/flutter-apk/app-debug.apk`. Salin ke ponsel dan buka file tersebut, atau jalankan `adb install -r build/app/outputs/flutter-apk/app-debug.apk` saat perangkat tersambung. Untuk menimpa instalasi yang ada, kedua APK harus memakai tanda tangan yang sama.
+APK default ada di `build/app/outputs/flutter-apk/app-legacy-debug.apk`. Salin ke ponsel dan buka file tersebut, atau jalankan `adb install -r build/app/outputs/flutter-apk/app-legacy-debug.apk` saat perangkat tersambung. Tambahkan `--flavor modern` ke perintah build untuk menguji varian Android 12 ke atas. Untuk menimpa instalasi yang ada, kedua APK harus memakai tanda tangan yang sama.
 
 ### Jika printer belum bisa mencetak
 

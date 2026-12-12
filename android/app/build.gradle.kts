@@ -32,6 +32,17 @@ android {
         resValue("string", "app_name", brandName)
     }
 
+    flavorDimensions += "androidApi"
+    productFlavors {
+        create("legacy") {
+            dimension = "androidApi"
+        }
+        create("modern") {
+            dimension = "androidApi"
+            minSdk = maxOf(31, flutter.minSdkVersion)
+        }
+    }
+
     buildTypes {
         getByName("release") {
             signingConfig = signingConfigs.getByName("debug")
